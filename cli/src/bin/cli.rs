@@ -46,7 +46,10 @@ pub struct Args {
 
     /// Payer keypair
     #[clap(long, env)]
-    pub keypair_path: PathBuf,
+    pub keypair_path: Option<PathBuf>,
+
+    #[clap(long, env)]
+    pub validator_pubkey: Pubkey,
 
     /// Priority fee
     #[clap(long, env)]
@@ -144,11 +147,10 @@ fn main() {
 }
 
 fn process_new_claim(args: &Args, claim_args: &ClaimArgs) {
-    let keypair = read_keypair_file(&args.keypair_path).expect("Failed reading keypair file");
-    let claimant = keypair.pubkey();
-    let priority_fee = args.priority.unwrap_or(0);
+    let validator_pubkey = args.validator_pubkey;
+    let claimant = validator_pubkey;
 
-    println!("Claiming tokens for user {}...", claimant);
+    eprintln!("Claiming tokens for user {}...", claimant);
 
     let merkle_tree = AirdropMerkleTree::new_from_file(&claim_args.merkle_tree_path)
         .expect("failed to load merkle tree from file");
@@ -172,7 +174,7 @@ fn process_new_claim(args: &Args, claim_args: &ClaimArgs) {
         Err(e) => {
             // TODO: directly pattern match on error kind
             if e.to_string().contains("AccountNotFound") {
-                println!("PDA does not exist. creating.");
+                eprintln!("PDA does not exist. creating.");
                 let ix =
                     create_associated_token_account(&claimant, &claimant, &args.mint, &token::ID);
                 ixs.push(ix);
@@ -204,48 +206,31 @@ fn process_new_claim(args: &Args, claim_args: &ClaimArgs) {
 
     ixs.push(new_claim_ix);
 
-    if priority_fee > 0 {
-        let instruction = ComputeBudgetInstruction::set_compute_unit_price(priority_fee);
-        ixs.push(instruction);
-        println!(
-            "Added priority fee instruction of {} microlamports",
-            priority_fee
-        );
-    } else {
-        println!("No priority fee added. Add one with --priority <microlamports u64>");
-    }
-
-    let blockhash = client.get_latest_blockhash().unwrap();
-    let tx =
-        Transaction::new_signed_with_payer(&ixs, Some(&claimant.key()), &[&keypair], blockhash);
-
-    let signature = client
-        .send_and_confirm_transaction_with_spinner(&tx)
-        .unwrap();
-    println!("successfully created new claim with signature {signature:#?}");
+    let instructions_json = serde_json::to_string_pretty(&ixs).unwrap();
+    println!("{instructions_json}");
 }
 
 fn process_claim(args: &Args, claim_args: &ClaimArgs) {
-    let keypair = read_keypair_file(&args.keypair_path).expect("Failed reading keypair file");
-    let claimant = keypair.pubkey();
+    let validator_pubkey = args.validator_pubkey;
+    let claimant = validator_pubkey;
 
     let (distributor, bump) =
         get_merkle_distributor_pda(&args.program_id, &args.mint, args.airdrop_version);
-    println!("distributor pubkey {}", distributor);
+    eprintln!("distributor pubkey {}", distributor);
 
     let (claim_status_pda, _bump) = get_claim_status_pda(&args.program_id, &claimant, &distributor);
-    println!("claim pda: {claim_status_pda}, bump: {bump}");
+    eprintln!("claim pda: {claim_status_pda}, bump: {bump}");
 
     let client = RpcClient::new_with_commitment(&args.rpc_url, CommitmentConfig::confirmed());
 
     match client.get_account(&claim_status_pda) {
         Ok(_) => {
-            println!("PAD exists, nothing to claim.");
+            eprintln!("PAD exists, nothing to claim.");
         }
         Err(e) => {
             // TODO: match on the error kind
             if e.to_string().contains("AccountNotFound") {
-                println!("PDA does not exist. creating.");
+                eprintln!("PDA does not exist. creating.");
                 process_new_claim(args, claim_args);
             } else {
                 panic!("error getting PDA: {e}")
@@ -293,7 +278,7 @@ fn check_distributor_onchain_matches(
 fn process_new_distributor(args: &Args, new_distributor_args: &NewDistributorArgs) {
     let client = RpcClient::new_with_commitment(&args.rpc_url, CommitmentConfig::finalized());
 
-    let keypair = read_keypair_file(&args.keypair_path).expect("Failed reading keypair file");
+    let keypair = read_keypair_file(&args.keypair_path.clone().unwrap()).expect("Failed reading keypair file");
     let merkle_tree = AirdropMerkleTree::new_from_file(&new_distributor_args.merkle_tree_path)
         .expect("failed to read");
     let (distributor_pubkey, _bump) =
@@ -375,7 +360,7 @@ fn process_new_distributor(args: &Args, new_distributor_args: &NewDistributorArg
 }
 
 fn process_clawback(args: &Args, clawback_args: &ClawbackArgs) {
-    let payer_keypair = read_keypair_file(&args.keypair_path).expect("Failed reading keypair file");
+    let payer_keypair = read_keypair_file(&args.keypair_path.clone().unwrap()).expect("Failed reading keypair file");
     let clawback_keypair = read_keypair_file(&clawback_args.clawback_keypair_path)
         .expect("Failed reading keypair file");
 
@@ -423,7 +408,7 @@ fn process_create_merkle_tree(merkle_tree_args: &CreateMerkleTreeArgs) {
 }
 
 fn process_set_admin(args: &Args, set_admin_args: &SetAdminArgs) {
-    let keypair = read_keypair_file(&args.keypair_path).expect("Failed reading keypair file");
+    let keypair = read_keypair_file(&args.keypair_path.clone().unwrap()).expect("Failed reading keypair file");
 
     let client = RpcClient::new_with_commitment(&args.rpc_url, CommitmentConfig::confirmed());
 
